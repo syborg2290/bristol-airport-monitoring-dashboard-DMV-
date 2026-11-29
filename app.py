@@ -43,6 +43,14 @@ from utils.data_quality import generate_quality_report
 
 from utils.event_monitoring import detect_abnormal_observations
 
+from utils.historical_analysis import (
+    filter_history_by_date_range,
+    calculate_hourly_observations,
+    calculate_daily_observations,
+    calculate_aircraft_activity,
+    get_aircraft_timeline,
+)
+
 # ==========================================
 # Paths
 # ==========================================
@@ -859,6 +867,275 @@ else:
         "button to start building traffic analytics."
     )
 
+
+
+# ============================================================
+# HISTORICAL AIRCRAFT ACTIVITY ANALYSIS
+# ============================================================
+
+st.header("Historical Aircraft Activity Analysis")
+
+st.caption(
+    "Explore aircraft observations collected from OpenSky snapshots. "
+    "These records do not independently confirm airport arrivals or departures."
+)
+
+if history_df.empty or "snapshot_time" not in history_df.columns:
+
+    st.info(
+        "No historical observations are available yet. "
+        "Refresh the aircraft data periodically to build a history."
+    )
+
+else:
+    historical_dates = history_df["snapshot_time"].dropna()
+
+    if historical_dates.empty:
+        st.info("No valid historical timestamps are available.")
+
+    else:
+        minimum_date = historical_dates.min().date()
+        maximum_date = historical_dates.max().date()
+
+        selected_dates = st.date_input(
+            "Select observation date range",
+            value=(minimum_date, maximum_date),
+            min_value=minimum_date,
+            max_value=maximum_date,
+            key="historical_analysis_date_range",
+        )
+
+        if isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 2:
+
+            start_date, end_date = selected_dates
+
+            filtered_history = filter_history_by_date_range(
+                history_df,
+                start_date,
+                end_date,
+            )
+
+            if filtered_history.empty:
+                st.warning(
+                    "No aircraft observations were found for this date range."
+                )
+
+            else:
+                aircraft_activity = calculate_aircraft_activity(
+                    filtered_history
+                )
+
+                total_observations = len(filtered_history)
+                unique_aircraft = filtered_history["icao24"].nunique()
+
+                first_observation = filtered_history["snapshot_time"].min()
+                last_observation = filtered_history["snapshot_time"].max()
+
+                metric1, metric2, metric3 = st.columns(3)
+
+                metric1.metric(
+                    "Aircraft Observations",
+                    f"{total_observations:,}",
+                )
+
+                metric2.metric(
+                    "Unique Aircraft",
+                    f"{unique_aircraft:,}",
+                )
+
+                metric3.metric(
+                    "Aircraft with Repeated Observations",
+                    int(
+                        (
+                            aircraft_activity["snapshot_count"] > 1
+                        ).sum()
+                    ),
+                )
+
+                st.caption(
+                    f"Observation period: {first_observation} to {last_observation}"
+                )
+
+                # ------------------------------------------------
+                # Daily observation trend
+                # ------------------------------------------------
+
+                st.subheader("Daily Aircraft Observation Trend")
+
+                daily_data = calculate_daily_observations(
+                    filtered_history
+                )
+
+                if not daily_data.empty:
+                    daily_chart = px.line(
+                        daily_data,
+                        x="observation_date",
+                        y="observed_aircraft_count",
+                        markers=True,
+                        title="Unique Aircraft Observed per Day",
+                        labels={
+                            "observation_date": "Date (UTC)",
+                            "observed_aircraft_count": "Unique Aircraft",
+                        },
+                    )
+
+                    st.plotly_chart(
+                        daily_chart,
+                        use_container_width=True,
+                    )
+
+                # ------------------------------------------------
+                # Hourly observation trend
+                # ------------------------------------------------
+
+                st.subheader("Hourly Aircraft Observation Trend")
+
+                hourly_data = calculate_hourly_observations(
+                    filtered_history
+                )
+
+                if not hourly_data.empty:
+                    hourly_chart = px.bar(
+                        hourly_data,
+                        x="observation_hour",
+                        y="observed_aircraft_count",
+                        title="Unique Aircraft Observed per Hour",
+                        labels={
+                            "observation_hour": "Hour (UTC)",
+                            "observed_aircraft_count": "Unique Aircraft",
+                        },
+                    )
+
+                    st.plotly_chart(
+                        hourly_chart,
+                        use_container_width=True,
+                    )
+
+                # ------------------------------------------------
+                # Most frequently observed aircraft
+                # ------------------------------------------------
+
+                st.subheader("Most Frequently Observed Aircraft")
+
+                if not aircraft_activity.empty:
+                    top_aircraft = aircraft_activity.head(10)
+
+                    aircraft_chart = px.bar(
+                        top_aircraft.sort_values("snapshot_count"),
+                        x="snapshot_count",
+                        y="icao24",
+                        orientation="h",
+                        title="Top 10 Aircraft by Snapshot Count",
+                        labels={
+                            "snapshot_count": "Number of Snapshots",
+                            "icao24": "Aircraft ICAO24",
+                        },
+                    )
+
+                    st.plotly_chart(
+                        aircraft_chart,
+                        use_container_width=True,
+                    )
+
+                    st.dataframe(
+                        aircraft_activity,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                    # --------------------------------------------
+                    # Individual aircraft timeline
+                    # --------------------------------------------
+
+                    st.subheader("Individual Aircraft Observation Timeline")
+
+                    aircraft_options = aircraft_activity[
+                        "icao24"
+                    ].tolist()
+
+                    selected_aircraft = st.selectbox(
+                        "Select an aircraft",
+                        options=aircraft_options,
+                        key="historical_selected_aircraft",
+                    )
+
+                    aircraft_timeline = get_aircraft_timeline(
+                        filtered_history,
+                        selected_aircraft,
+                    )
+
+                    if not aircraft_timeline.empty:
+                        st.write(
+                            f"Observation history for **{selected_aircraft}**"
+                        )
+
+                        display_columns = [
+                            column
+                            for column in [
+                                "snapshot_time",
+                                "callsign",
+                                "origin_country",
+                                "movement_status",
+                                "altitude_ft",
+                                "speed_knots",
+                            ]
+                            if column in aircraft_timeline.columns
+                        ]
+
+                        st.dataframe(
+                            aircraft_timeline[display_columns],
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+
+                        if (
+                            "altitude_ft" in aircraft_timeline.columns
+                            and aircraft_timeline["altitude_ft"].notna().any()
+                        ):
+                            timeline_chart = px.scatter(
+                                aircraft_timeline,
+                                x="snapshot_time",
+                                y="altitude_ft",
+                                color="movement_status",
+                                title="Recorded Altitude Across Observations",
+                                labels={
+                                    "snapshot_time": "Observation Time (UTC)",
+                                    "altitude_ft": "Altitude (ft)",
+                                    "movement_status": "Recorded Status",
+                                },
+                            )
+
+                            st.plotly_chart(
+                                timeline_chart,
+                                use_container_width=True,
+                            )
+
+                st.download_button(
+                    label="Download Historical Analysis CSV",
+                    data=filtered_history.to_csv(index=False).encode("utf-8"),
+                    file_name="bristol_aircraft_historical_observations.csv",
+                    mime="text/csv",
+                )
+
+                with st.expander(
+                    "Historical Analysis – Methodology and Limitations"
+                ):
+                    st.markdown(
+                        """
+                        - Historical records are collected from OpenSky state snapshots.
+                        - Hourly and daily charts count unique aircraft identifiers
+                          observed within each time period.
+                        - Snapshot count measures how often an aircraft appeared
+                          in the collected dataset.
+                        - Observed time span is the difference between the first
+                          and last recorded observations.
+                        - Gaps between snapshots mean this time span is not a
+                          confirmed flight duration.
+                        - Aircraft observations do not independently establish
+                          Bristol Airport arrivals or departures.
+                        - All timestamps are displayed in UTC.
+                        """
+                    )
 
 
 # ==========================================
