@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+import plotly.express as px
 
 from config.settings import (
     APP_TITLE,
@@ -30,6 +31,17 @@ from utils.aircraft_filters import (
     filter_aircraft,
 )
 
+from utils.traffic_analytics import (
+    append_aircraft_snapshot,
+    load_aircraft_history,
+    prepare_traffic_history,
+    calculate_snapshot_counts,
+)
+
+from utils.data_quality import generate_quality_report
+
+
+from utils.event_monitoring import detect_abnormal_observations
 
 # ==========================================
 # Paths
@@ -111,14 +123,26 @@ def refresh_aircraft_data():
             check=False,
         )
 
+        
         if result.returncode == 0:
+
             st.success("Aircraft data refreshed successfully.")
+
+            # Save the new snapshot to historical storage.
+            refreshed_df = load_aircraft_data()
+
+            if not refreshed_df.empty:
+                saved = append_aircraft_snapshot(refreshed_df)
+
+                if saved:
+                    st.success("Historical traffic snapshot saved.")
 
             if result.stdout:
                 with st.expander("Data collection output"):
                     st.code(result.stdout)
 
             return True
+
 
         st.error("Aircraft data collection failed.")
 
@@ -141,6 +165,10 @@ def refresh_aircraft_data():
 # ==========================================
 
 aircraft_df = load_aircraft_data()
+
+history_df = prepare_traffic_history(
+    load_aircraft_history()
+)
 
 
 # ==========================================
@@ -545,6 +573,792 @@ if not filtered_aircraft_df.empty:
 
 else:
     st.info("No aircraft details available for the current filters.")
+
+
+
+
+# ==========================================
+# Traffic Analytics
+# ==========================================
+
+st.divider()
+
+st.header("📊 Traffic Analytics")
+
+st.caption(
+    "Analysis of aircraft observations collected from "
+    "successive OpenSky Network snapshots."
+)
+
+if not history_df.empty:
+
+    # --------------------------------------
+    # Historical Snapshot Summary
+    # --------------------------------------
+
+    snapshot_counts = calculate_snapshot_counts(history_df)
+
+    total_snapshots = len(snapshot_counts)
+
+    total_observations = len(history_df)
+
+    unique_aircraft = (
+        history_df["icao24"].nunique()
+        if "icao24" in history_df.columns
+        else 0
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Collected Snapshots",
+        total_snapshots,
+    )
+
+    col2.metric(
+        "Total Observations",
+        total_observations,
+    )
+
+    col3.metric(
+        "Unique Aircraft Observed",
+        unique_aircraft,
+    )
+
+    st.divider()
+
+    # --------------------------------------
+    # Aircraft Observation Trend
+    # --------------------------------------
+
+    st.subheader("Aircraft Observation Trend")
+
+    if not snapshot_counts.empty:
+
+        trend_chart = px.line(
+            snapshot_counts,
+            x="snapshot_time",
+            y="aircraft_count",
+            markers=True,
+            title="Observed Aircraft per Snapshot",
+            labels={
+                "snapshot_time": "Snapshot Time (UTC)",
+                "aircraft_count": "Unique Aircraft Observed",
+            },
+        )
+
+        trend_chart.update_layout(
+            template="plotly_white",
+            hovermode="x unified",
+        )
+
+        st.plotly_chart(
+            trend_chart,
+            use_container_width=True,
+        )
+
+        st.caption(
+            "Each point represents the number of unique aircraft "
+            "observed in one collected snapshot."
+        )
+
+    # --------------------------------------
+    # Aircraft Movement Status
+    # --------------------------------------
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        st.subheader("Movement Status Distribution")
+
+        if "movement_status" in history_df.columns:
+
+            status_data = (
+                history_df["movement_status"]
+                .fillna("Unknown")
+                .value_counts()
+                .reset_index()
+            )
+
+            status_data.columns = [
+                "movement_status",
+                "observations",
+            ]
+
+            status_chart = px.pie(
+                status_data,
+                names="movement_status",
+                values="observations",
+                hole=0.4,
+                title="Ground vs Airborne Observations",
+            )
+
+            status_chart.update_layout(
+                template="plotly_white",
+            )
+
+            st.plotly_chart(
+                status_chart,
+                use_container_width=True,
+            )
+
+        else:
+            st.info("Movement status information is unavailable.")
+
+    # --------------------------------------
+    # Origin Country Distribution
+    # --------------------------------------
+
+    with col2:
+
+        st.subheader("Aircraft Origin Countries")
+
+        if "origin_country" in history_df.columns:
+
+            country_data = (
+                history_df["origin_country"]
+                .fillna("Unknown")
+                .value_counts()
+                .head(10)
+                .reset_index()
+            )
+
+            country_data.columns = [
+                "origin_country",
+                "observations",
+            ]
+
+            country_chart = px.bar(
+                country_data,
+                x="observations",
+                y="origin_country",
+                orientation="h",
+                title="Top 10 Origin Countries by Observations",
+                labels={
+                    "observations": "Observations",
+                    "origin_country": "Origin Country",
+                },
+            )
+
+            country_chart.update_layout(
+                template="plotly_white",
+                yaxis={"categoryorder": "total ascending"},
+            )
+
+            st.plotly_chart(
+                country_chart,
+                use_container_width=True,
+            )
+
+        else:
+            st.info("Origin country information is unavailable.")
+
+    st.divider()
+
+    # --------------------------------------
+    # Altitude Distribution
+    # --------------------------------------
+
+    st.subheader("Aircraft Altitude Distribution")
+
+    if "altitude_ft" in history_df.columns:
+
+        altitude_data = history_df.dropna(
+            subset=["altitude_ft"]
+        )
+
+        if not altitude_data.empty:
+
+            altitude_chart = px.histogram(
+                altitude_data,
+                x="altitude_ft",
+                nbins=30,
+                title="Distribution of Reported Aircraft Altitudes",
+                labels={
+                    "altitude_ft": "Altitude (feet)",
+                    "count": "Observations",
+                },
+            )
+
+            altitude_chart.update_layout(
+                template="plotly_white",
+            )
+
+            st.plotly_chart(
+                altitude_chart,
+                use_container_width=True,
+            )
+
+        else:
+            st.info("No valid altitude observations available.")
+
+    else:
+        st.info("Altitude information is unavailable.")
+
+    # --------------------------------------
+    # Speed Distribution
+    # --------------------------------------
+
+    st.subheader("Aircraft Speed Distribution")
+
+    if "speed_knots" in history_df.columns:
+
+        speed_data = history_df.dropna(
+            subset=["speed_knots"]
+        )
+
+        if not speed_data.empty:
+
+            speed_chart = px.histogram(
+                speed_data,
+                x="speed_knots",
+                nbins=30,
+                title="Distribution of Reported Aircraft Speeds",
+                labels={
+                    "speed_knots": "Speed (knots)",
+                    "count": "Observations",
+                },
+            )
+
+            speed_chart.update_layout(
+                template="plotly_white",
+            )
+
+            st.plotly_chart(
+                speed_chart,
+                use_container_width=True,
+            )
+
+        else:
+            st.info("No valid speed observations available.")
+
+    else:
+        st.info("Speed information is unavailable.")
+
+    # --------------------------------------
+    # Historical Data Table
+    # --------------------------------------
+
+    with st.expander("View Historical Aircraft Observations"):
+
+        st.dataframe(
+            history_df.sort_values(
+                "snapshot_time",
+                ascending=False,
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+else:
+
+    st.info(
+        "Historical traffic data is not available yet. "
+        "Collect aircraft snapshots using the Refresh Aircraft Data "
+        "button to start building traffic analytics."
+    )
+
+
+
+# ==========================================
+# Critical Event and Abnormal Observation Monitoring
+# ==========================================
+
+st.divider()
+
+st.header("🚨 Critical Event and Abnormal Observation Monitoring")
+
+st.caption(
+    "Screening of selected aircraft transponder indicators "
+    "and unusual data observations."
+)
+
+observation_df = detect_abnormal_observations(
+    aircraft_df
+)
+
+if not aircraft_df.empty:
+
+    # --------------------------------------
+    # Observation Summary
+    # --------------------------------------
+
+    st.subheader("Observation Summary")
+
+    total_observations = len(observation_df)
+
+    if total_observations > 0:
+
+        code_observations = observation_df[
+            observation_df["observation_type"].isin([
+                "Reported transponder code 7700",
+                "Reported transponder code 7600",
+            ])
+        ]
+
+        spi_observations = observation_df[
+            observation_df["observation_type"]
+            == "Special-purpose indicator reported"
+        ]
+
+        vertical_observations = observation_df[
+            observation_df["observation_type"]
+            == "Vertical-rate threshold exceeded"
+        ]
+
+        stale_observations = observation_df[
+            observation_df["observation_type"]
+            == "Potentially stale aircraft observation"
+        ]
+
+    else:
+
+        code_observations = pd.DataFrame()
+        spi_observations = pd.DataFrame()
+        vertical_observations = pd.DataFrame()
+        stale_observations = pd.DataFrame()
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Observations for Review",
+        total_observations,
+    )
+
+    col2.metric(
+        "Transponder Code Records",
+        len(code_observations),
+    )
+
+    col3.metric(
+        "SPI Records",
+        len(spi_observations),
+    )
+
+    col4.metric(
+        "Other Unusual Records",
+        len(vertical_observations) + len(stale_observations),
+    )
+
+    st.divider()
+
+    # --------------------------------------
+    # Observation Distribution
+    # --------------------------------------
+
+    st.subheader("Observation Categories")
+
+    if not observation_df.empty:
+
+        category_data = (
+            observation_df["observation_type"]
+            .value_counts()
+            .reset_index()
+        )
+
+        category_data.columns = [
+            "observation_type",
+            "count",
+        ]
+
+        category_chart = px.bar(
+            category_data,
+            x="observation_type",
+            y="count",
+            text="count",
+            title="Aircraft Observations Requiring Review",
+            labels={
+                "observation_type": "Observation Category",
+                "count": "Number of Records",
+            },
+        )
+
+        category_chart.update_layout(
+            template="plotly_white",
+            xaxis_tickangle=-25,
+        )
+
+        st.plotly_chart(
+            category_chart,
+            use_container_width=True,
+        )
+
+    else:
+
+        st.success(
+            "No observations matched the configured screening rules "
+            "in the current snapshot."
+        )
+
+    st.divider()
+
+    # --------------------------------------
+    # Observation Details
+    # --------------------------------------
+
+    st.subheader("Observation Details")
+
+    if not observation_df.empty:
+
+        selected_category = st.selectbox(
+            "Filter by observation category",
+            options=[
+                "All categories",
+                *sorted(
+                    observation_df["observation_type"].unique()
+                ),
+            ],
+        )
+
+        if selected_category == "All categories":
+
+            displayed_observations = observation_df
+
+        else:
+
+            displayed_observations = observation_df[
+                observation_df["observation_type"]
+                == selected_category
+            ]
+
+        st.dataframe(
+            displayed_observations,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.download_button(
+            label="Download Observation Report",
+            data=displayed_observations.to_csv(
+                index=False
+            ).encode("utf-8"),
+            file_name="aircraft_observation_report.csv",
+            mime="text/csv",
+        )
+
+    else:
+
+        st.info(
+            "There are no matching aircraft observations "
+            "to display for this snapshot."
+        )
+
+    st.divider()
+
+    # --------------------------------------
+    # Methodology and Limitations
+    # --------------------------------------
+
+    with st.expander("Monitoring Rules and Limitations"):
+
+        st.markdown(
+            """
+            **Screening rules**
+
+            - Transponder codes 7700 and 7600 are identified
+              for further review.
+            - An active SPI indicator is recorded as an
+              observation requiring context.
+            - Absolute vertical rates above 6,000 ft/min
+              are flagged for review.
+            - Observations older than 120 seconds are
+              flagged as potentially stale.
+
+            **Limitations**
+
+            - These thresholds are exploratory project settings,
+              not official aviation safety limits.
+            - A transponder code or SPI flag does not independently
+              confirm an emergency.
+            - A stale observation does not establish an aircraft
+              problem.
+            - This academic dashboard is not an operational
+              alerting or air traffic control system.
+            """
+        )
+
+else:
+
+    st.info(
+        "Aircraft data is unavailable. Collect an OpenSky "
+        "snapshot to begin observation monitoring."
+    )
+
+
+# ==========================================
+# Data Quality Monitoring
+# ==========================================
+
+st.divider()
+
+st.header("📁 Data Quality Monitoring")
+
+st.caption(
+    "Evaluate the completeness, validity, consistency "
+    "and freshness of the collected OpenSky observations."
+)
+
+quality_report = generate_quality_report(
+    aircraft_df,
+    history_df,
+)
+
+if not aircraft_df.empty:
+
+    # --------------------------------------
+    # Dataset Overview
+    # --------------------------------------
+
+    st.subheader("Dataset Overview")
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Total Records",
+        quality_report["total_records"],
+    )
+
+    col2.metric(
+        "Dataset Columns",
+        quality_report["total_columns"],
+    )
+
+    col3.metric(
+        "Unique Aircraft",
+        quality_report["unique_aircraft"],
+    )
+
+    col4.metric(
+        "Average Field Completeness",
+        f'{quality_report["overall_completeness"]:.2f}%',
+    )
+
+    st.caption(
+        "Average field completeness is the mean of the "
+        "non-missing percentages for the selected important fields."
+    )
+
+    st.divider()
+
+    # --------------------------------------
+    # Data Completeness
+    # --------------------------------------
+
+    st.subheader("Data Completeness")
+
+    completeness_df = quality_report["completeness"]
+
+    if not completeness_df.empty:
+
+        completeness_chart = px.bar(
+            completeness_df,
+            x="completeness",
+            y="column",
+            orientation="h",
+            text="completeness",
+            title="Completeness Percentage by Field",
+            labels={
+                "completeness": "Completeness (%)",
+                "column": "Data Field",
+            },
+        )
+
+        completeness_chart.update_layout(
+            template="plotly_white",
+            xaxis_range=[0, 100],
+            yaxis={"categoryorder": "total ascending"},
+        )
+
+        completeness_chart.update_traces(
+            texttemplate="%{text:.1f}%",
+            textposition="outside",
+        )
+
+        st.plotly_chart(
+            completeness_chart,
+            use_container_width=True,
+        )
+
+    else:
+        st.info("No completeness information available.")
+
+    st.divider()
+
+    # --------------------------------------
+    # Missing Values
+    # --------------------------------------
+
+    st.subheader("Missing Value Analysis")
+
+    missing_df = quality_report["missing_values"]
+
+    missing_df = missing_df[
+        missing_df["missing"] > 0
+    ]
+
+    if not missing_df.empty:
+
+        missing_chart = px.bar(
+            missing_df,
+            x="column",
+            y="missing",
+            text="missing",
+            title="Missing Values by Data Field",
+            labels={
+                "column": "Data Field",
+                "missing": "Missing Records",
+            },
+        )
+
+        missing_chart.update_layout(
+            template="plotly_white",
+        )
+
+        st.plotly_chart(
+            missing_chart,
+            use_container_width=True,
+        )
+
+        with st.expander("View Missing Value Details"):
+
+            st.dataframe(
+                missing_df,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    else:
+        st.success("No missing values detected in the dataset.")
+
+    st.divider()
+
+    # --------------------------------------
+    # Geographic Coordinate Validation
+    # --------------------------------------
+
+    st.subheader("Geographic Coordinate Validation")
+
+    coordinate_data = quality_report["coordinates"]
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Valid Coordinates",
+        coordinate_data["valid_coordinates"],
+    )
+
+    col2.metric(
+        "Missing Coordinates",
+        coordinate_data["missing_coordinates"],
+    )
+
+    col3.metric(
+        "Invalid Coordinates",
+        coordinate_data["invalid_coordinates"],
+    )
+
+    st.caption(
+        "Valid geographic coordinates must have latitude "
+        "between -90 and 90 and longitude between -180 and 180."
+    )
+
+    st.divider()
+
+    # --------------------------------------
+    # Duplicate Record Detection
+    # --------------------------------------
+
+    st.subheader("Duplicate Record Detection")
+
+    duplicate_count = quality_report["duplicate_records"]
+
+    col1, col2 = st.columns(2)
+
+    col1.metric(
+        "Duplicate Aircraft Records",
+        duplicate_count,
+    )
+
+    col2.metric(
+        "Unique Aircraft Identifiers",
+        quality_report["unique_aircraft"],
+    )
+
+    st.caption(
+        "Duplicate records are identified using ICAO24. "
+        "Historical records are compared within the same snapshot."
+    )
+
+    st.divider()
+
+    # --------------------------------------
+    # Data Freshness
+    # --------------------------------------
+
+    st.subheader("Data Freshness")
+
+    freshness = quality_report["freshness"]
+
+    if freshness["latest_time"] is not None:
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            "Latest Data Age",
+            f'{freshness["age_minutes"]:.1f} minutes',
+        )
+
+        col2.metric(
+            "Latest Timestamp (UTC)",
+            freshness["latest_time"].strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+        )
+
+        st.caption(
+            f"Timestamp source: {freshness['source']}"
+        )
+
+        st.info(
+            "Data age is measured from the latest stored snapshot "
+            "or file modification time. It does not guarantee that "
+            "every aircraft observation is equally recent."
+        )
+
+    else:
+        st.warning("Data freshness information is unavailable.")
+
+    st.divider()
+
+    # --------------------------------------
+    # Full Quality Report
+    # --------------------------------------
+
+    with st.expander("View Complete Data Quality Report"):
+
+        st.markdown("**Field completeness**")
+
+        st.dataframe(
+            quality_report["completeness"],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.markdown("**Missing values**")
+
+        st.dataframe(
+            quality_report["missing_values"],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+else:
+
+    st.info(
+        "No aircraft dataset is available for quality assessment. "
+        "Use Refresh Aircraft Data to collect an OpenSky snapshot."
+    )
 
 
 # ==========================================
