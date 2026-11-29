@@ -145,54 +145,51 @@ def load_aircraft_data():
         return pd.DataFrame()
 
 
+
 def refresh_aircraft_data():
-    """Run the existing OpenSky collection pipeline."""
+    """Refresh current aircraft data and archive a historical snapshot."""
 
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "scripts.test_opensky"],
+            [sys.executable, "-m", "scripts.collect_aircraft"],
+            cwd=Path(__file__).resolve().parent,
             capture_output=True,
             text=True,
-            timeout=90,
+            timeout=200,
             check=False,
         )
 
-        
-        if result.returncode == 0:
+        if result.returncode != 0:
+            st.error("Aircraft data refresh failed.")
 
-            st.success("Aircraft data refreshed successfully.")
+            if result.stderr:
+                st.code(result.stderr[-2000:])
 
-            # Save the new snapshot to historical storage.
-            refreshed_df = load_aircraft_data()
+            return False
 
-            if not refreshed_df.empty:
-                saved = append_aircraft_snapshot(refreshed_df)
-
-                if saved:
-                    st.success("Historical traffic snapshot saved.")
-
-            if result.stdout:
-                with st.expander("Data collection output"):
-                    st.code(result.stdout)
-
-            return True
-
-
-        st.error("Aircraft data collection failed.")
-
-        if result.stderr:
-            st.code(result.stderr)
-
-        return False
+        st.success("Aircraft data refreshed successfully.")
+        return True
 
     except subprocess.TimeoutExpired:
-        st.error("The OpenSky data collection request timed out.")
+        st.error("Aircraft data refresh timed out.")
         return False
 
     except Exception as error:
-        st.error(f"Unexpected error during data collection: {error}")
+        st.error(f"Unable to refresh aircraft data: {error}")
         return False
 
+
+def get_last_collection_time():
+    history_file = Path("data/processed/aircraft_history.csv")
+
+    if not history_file.exists():
+        return None
+
+    return pd.Timestamp(
+        history_file.stat().st_mtime,
+        unit="s",
+        tz="UTC",
+    )
 
 # ==========================================
 # Load Initial Dataset
@@ -333,6 +330,16 @@ with st.sidebar:
     st.title("✈️ Bristol Airport")
 
     st.caption("Aircraft Monitoring System")
+
+    last_collection = get_last_collection_time()
+
+    if last_collection is not None:
+        st.caption(
+            f"Last archived collection: "
+            f"{last_collection.strftime('%Y-%m-%d %H:%M:%S UTC')}"
+        )
+    else:
+        st.caption("No historical collection is available yet.")
 
     st.divider()
 
