@@ -51,6 +51,14 @@ from utils.historical_analysis import (
     get_aircraft_timeline,
 )
 
+from utils.activity_patterns import (
+    calculate_hour_of_day_patterns,
+    calculate_day_of_week_patterns,
+    calculate_origin_country_patterns,
+    calculate_movement_status_patterns,
+    generate_activity_insights,
+)
+
 # ==========================================
 # Paths
 # ==========================================
@@ -1136,6 +1144,245 @@ else:
                         - All timestamps are displayed in UTC.
                         """
                     )
+
+
+
+# ============================================================
+# AIRPORT ACTIVITY PATTERNS AND INSIGHTS
+# ============================================================
+
+st.header("Airport Activity Patterns and Insights")
+
+st.caption(
+    "Explore time-based and categorical patterns in aircraft observations "
+    "collected from OpenSky snapshots. All time-based analysis uses UTC."
+)
+
+if history_df.empty:
+
+    st.info(
+        "Historical observations are required before activity patterns "
+        "can be calculated. Refresh the dashboard periodically to collect data."
+    )
+
+else:
+    # Calculate activity patterns
+    hourly_patterns = calculate_hour_of_day_patterns(history_df)
+    weekday_patterns = calculate_day_of_week_patterns(history_df)
+    country_patterns = calculate_origin_country_patterns(history_df)
+    movement_patterns = calculate_movement_status_patterns(history_df)
+
+    # --------------------------------------------------------
+    # Automatic insights
+    # --------------------------------------------------------
+
+    st.subheader("Automatically Generated Insights")
+
+    insights = generate_activity_insights(history_df)
+
+    if insights:
+        for insight in insights:
+            st.markdown(f"- {insight}")
+    else:
+        st.info("No activity insights are available.")
+
+    st.divider()
+
+    # --------------------------------------------------------
+    # Time-of-day analysis
+    # --------------------------------------------------------
+
+    st.subheader("Aircraft Activity by Time of Day")
+
+    if not hourly_patterns.empty:
+
+        hourly_chart = px.bar(
+            hourly_patterns,
+            x="hour_of_day",
+            y="observation_count",
+            title="Aircraft Observation Records by Hour (UTC)",
+            labels={
+                "hour_of_day": "Hour of Day (UTC)",
+                "observation_count": "Observation Records",
+            },
+            hover_data=[
+                "unique_aircraft",
+                "average_aircraft_per_snapshot",
+            ],
+        )
+
+        hourly_chart.update_xaxes(
+            tickmode="linear",
+            dtick=1,
+        )
+
+        st.plotly_chart(
+            hourly_chart,
+            use_container_width=True,
+        )
+
+        st.caption(
+            "Observation records count how often aircraft appear in collected "
+            "snapshots. They are not counts of individual flights."
+        )
+
+        st.dataframe(
+            hourly_patterns,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    else:
+        st.info("No hourly observations are available.")
+
+    st.divider()
+
+    # --------------------------------------------------------
+    # Day-of-week analysis
+    # --------------------------------------------------------
+
+    st.subheader("Aircraft Activity by Day of Week")
+
+    if not weekday_patterns.empty:
+
+        weekday_chart = px.bar(
+            weekday_patterns,
+            x="day_of_week",
+            y="average_aircraft_per_day",
+            title="Average Unique Aircraft Observed per Recorded Day",
+            labels={
+                "day_of_week": "Day of Week",
+                "average_aircraft_per_day": "Average Unique Aircraft",
+            },
+            hover_data=[
+                "observation_count",
+                "unique_aircraft",
+                "days_recorded",
+            ],
+        )
+
+        st.plotly_chart(
+            weekday_chart,
+            use_container_width=True,
+        )
+
+        st.caption(
+            "The average is calculated from the dates available in your "
+            "historical dataset. It is not a forecast or a full-week "
+            "airport traffic average."
+        )
+
+        st.dataframe(
+            weekday_patterns,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    else:
+        st.info("No weekday observations are available.")
+
+    st.divider()
+
+    # --------------------------------------------------------
+    # Origin-country analysis
+    # --------------------------------------------------------
+
+    st.subheader("Aircraft Observations by Reported Origin Country")
+
+    if not country_patterns.empty:
+
+        top_countries = country_patterns.head(10)
+
+        country_chart = px.bar(
+            top_countries.sort_values("observation_count"),
+            x="observation_count",
+            y="origin_country",
+            orientation="h",
+            title="Top 10 Reported Origin Countries",
+            labels={
+                "origin_country": "Reported Origin Country",
+                "observation_count": "Observation Records",
+            },
+            hover_data=["unique_aircraft"],
+        )
+
+        st.plotly_chart(
+            country_chart,
+            use_container_width=True,
+        )
+
+        st.caption(
+            "Origin country is the country reported in the OpenSky state "
+            "vector. It does not necessarily identify the aircraft's "
+            "immediately preceding airport."
+        )
+
+    else:
+        st.info("No origin-country observations are available.")
+
+    st.divider()
+
+    # --------------------------------------------------------
+    # Movement-status analysis
+    # --------------------------------------------------------
+
+    st.subheader("Recorded Aircraft Movement Status")
+
+    if not movement_patterns.empty:
+
+        status_chart = px.pie(
+            movement_patterns,
+            names="movement_status",
+            values="observation_count",
+            title="Distribution of Recorded Movement Status Observations",
+            hole=0.4,
+        )
+
+        st.plotly_chart(
+            status_chart,
+            use_container_width=True,
+        )
+
+        st.dataframe(
+            movement_patterns,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.caption(
+            "Ground and Airborne represent recorded observation states. "
+            "Unknown indicates that the status could not be determined "
+            "from the available data."
+        )
+
+    else:
+        st.info("No movement-status observations are available.")
+
+    # --------------------------------------------------------
+    # Export activity pattern data
+    # --------------------------------------------------------
+
+    st.divider()
+
+    st.subheader("Export Activity Pattern Data")
+
+    export_col1, export_col2 = st.columns(2)
+
+    with export_col1:
+        st.download_button(
+            label="Download Hourly Patterns",
+            data=hourly_patterns.to_csv(index=False).encode("utf-8"),
+            file_name="bristol_hourly_activity_patterns.csv",
+            mime="text/csv",
+        )
+
+    with export_col2:
+        st.download_button(
+            label="Download Weekday Patterns",
+            data=weekday_patterns.to_csv(index=False).encode("utf-8"),
+            file_name="bristol_weekday_activity_patterns.csv",
+            mime="text/csv",
+        )
 
 
 # ==========================================
