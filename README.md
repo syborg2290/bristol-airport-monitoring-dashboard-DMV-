@@ -183,7 +183,7 @@ python3 -m venv .venv
 Activate:
 
 ```bash
-source .venv/bin/activate
+source .venv/scripts/activate
 ```
 
 ### Step 3: Upgrade pip
