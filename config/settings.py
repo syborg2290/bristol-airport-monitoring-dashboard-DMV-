@@ -28,23 +28,40 @@ AIRPORT_IATA = "BRS"
 AIRPORT_LATITUDE = 51.3827
 AIRPORT_LONGITUDE = -2.7191
 
+
 # ==========================================
 # OpenSky API Configuration
 # ==========================================
 
 OPENSKY_BASE_URL = "https://opensky-network.org/api"
 
-OPENSKY_USERNAME = os.getenv("OPENSKY_USERNAME")
-OPENSKY_PASSWORD = os.getenv("OPENSKY_PASSWORD")
+OPENSKY_TOKEN_URL = (
+    "https://auth.opensky-network.org/"
+    "auth/realms/opensky-network/"
+    "protocol/openid-connect/token"
+)
 
-# Initial geographical monitoring area.
-# These boundaries can be adjusted after testing.
+OPENSKY_CLIENT_ID = os.getenv("OPENSKY_CLIENT_ID")
+OPENSKY_CLIENT_SECRET = os.getenv("OPENSKY_CLIENT_SECRET")
 
-LATITUDE_MIN = 51.20
-LATITUDE_MAX = 51.60
+# Geographic monitoring area around Bristol Airport
 
-LONGITUDE_MIN = -2.95
-LONGITUDE_MAX = -2.45
+# ==========================================
+# Geographic Monitoring Area
+# ==========================================
+
+# Expanded research area around Bristol
+
+LATITUDE_MIN = 50.80
+LATITUDE_MAX = 51.90
+
+LONGITUDE_MIN = -3.50
+LONGITUDE_MAX = -1.50
+
+# API settings
+
+OPENSKY_TIMEOUT = 30
+OPENSKY_EXTENDED = 1
 
 # ==========================================
 # Database Configuration
