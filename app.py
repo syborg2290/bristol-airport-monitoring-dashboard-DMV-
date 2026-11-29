@@ -13,6 +13,16 @@ import pandas as pd
 import streamlit as st
 import plotly.express as px
 
+import datetime as dt
+
+from services.flight_client import OpenSkyFlightClient
+
+from processing.flight_processing import (
+    process_flight_records,
+    load_airport_flight_history,
+    save_airport_flight_records,
+)
+
 from config.settings import (
     APP_TITLE,
     APP_ICON,
@@ -58,6 +68,14 @@ from utils.activity_patterns import (
     calculate_movement_status_patterns,
     generate_activity_insights,
 )
+
+from utils.dashboard_filters import (
+    get_filter_options,
+    filter_aircraft_data,
+    get_aircraft_details,
+)
+
+from utils.historical_analysis import get_aircraft_timeline
 
 # ==========================================
 # Paths
@@ -184,6 +202,125 @@ aircraft_df = load_aircraft_data()
 
 history_df = prepare_traffic_history(
     load_aircraft_history()
+)
+
+
+# ============================================================
+# ADVANCED AIRCRAFT FILTERS
+# ============================================================
+
+filter_options = get_filter_options(aircraft_df)
+
+st.sidebar.divider()
+st.sidebar.subheader("Aircraft Explorer Filters")
+
+
+with st.sidebar.expander("Filter Aircraft", expanded=True):
+
+    reset_filters = st.button(
+        "Reset Aircraft Filters",
+        use_container_width=True,
+        key="reset_aircraft_filters",
+    )
+
+    if reset_filters:
+        for key in [
+            "aircraft_search_filter",
+            "aircraft_status_filter",
+            "aircraft_country_filter",
+            "aircraft_altitude_filter",
+            "aircraft_speed_filter",
+        ]:
+            st.session_state.pop(key, None)
+
+        st.rerun()
+
+    search_query = st.text_input(
+        "Search ICAO24 or Callsign",
+        placeholder="e.g. BA123 or abc123",
+        key="aircraft_search_filter",
+    )
+
+    selected_statuses = st.multiselect(
+        "Movement Status",
+        options=filter_options["movement_statuses"],
+        default=filter_options["movement_statuses"],
+        key="aircraft_status_filter",
+    )
+
+    selected_countries = st.multiselect(
+        "Reported Origin Country",
+        options=filter_options["origin_countries"],
+        default=filter_options["origin_countries"],
+        key="aircraft_country_filter",
+    )
+
+    altitude_range = None
+    speed_range = None
+
+    altitude_values = (
+        pd.to_numeric(
+            aircraft_df["altitude_ft"],
+            errors="coerce",
+        ).dropna()
+        if "altitude_ft" in aircraft_df.columns
+        else pd.Series(dtype=float)
+    )
+
+    if not altitude_values.empty:
+        altitude_min = float(altitude_values.min())
+        altitude_max = float(altitude_values.max())
+
+        if altitude_min < altitude_max:
+            altitude_range = st.slider(
+                "Altitude Range (ft)",
+                min_value=altitude_min,
+                max_value=altitude_max,
+                value=(altitude_min, altitude_max),
+                step=100.0,
+                key="aircraft_altitude_filter",
+            )
+
+    speed_values = (
+        pd.to_numeric(
+            aircraft_df["speed_knots"],
+            errors="coerce",
+        ).dropna()
+        if "speed_knots" in aircraft_df.columns
+        else pd.Series(dtype=float)
+    )
+
+    if not speed_values.empty:
+        speed_min = float(speed_values.min())
+        speed_max = float(speed_values.max())
+
+        if speed_min < speed_max:
+            speed_range = st.slider(
+                "Speed Range (knots)",
+                min_value=speed_min,
+                max_value=speed_max,
+                value=(speed_min, speed_max),
+                step=5.0,
+                key="aircraft_speed_filter",
+            )
+
+
+# ------------------------------------------------------------
+# Apply selected filters
+# ------------------------------------------------------------
+
+filtered_aircraft_df = filter_aircraft_data(
+    aircraft_df=aircraft_df,
+    search_query=search_query,
+    movement_statuses=selected_statuses,
+    origin_countries=selected_countries,
+    altitude_range=altitude_range,
+    speed_range=speed_range,
+)
+
+st.sidebar.caption(
+    f"Showing {len(filtered_aircraft_df):,} of "
+    f"{len(aircraft_df):,} aircraft observations."
 )
 
 
@@ -482,10 +619,16 @@ st.caption(
 if not filtered_aircraft_df.empty:
 
     try:
-        st.pydeck_chart(
-            create_aircraft_map(filtered_aircraft_df),
-            use_container_width=True,
-        )
+        if filtered_aircraft_df.empty:
+            st.warning(
+                "No aircraft match the selected filters. "
+                "Try changing or resetting the filters."
+            )
+        else:
+            st.pydeck_chart(
+                create_aircraft_map(filtered_aircraft_df),
+                use_container_width=True,
+            )
 
     except Exception as error:
         st.error(f"Unable to render the aircraft map: {error}")
@@ -498,6 +641,208 @@ else:
 
 st.divider()
 
+
+# ============================================================
+# INTERACTIVE AIRCRAFT EXPLORER
+# ============================================================
+
+st.header("Interactive Aircraft Explorer")
+
+st.caption(
+    "Search and inspect aircraft observations matching your selected filters."
+)
+
+if filtered_aircraft_df.empty:
+
+    st.info("No aircraft are available to explore.")
+
+elif "icao24" not in filtered_aircraft_df.columns:
+
+    st.warning("The aircraft dataset does not contain ICAO24 identifiers.")
+
+else:
+    # --------------------------------------------------------
+    # Filtered aircraft overview
+    # --------------------------------------------------------
+
+    explorer_col1, explorer_col2, explorer_col3 = st.columns(3)
+
+    explorer_col1.metric(
+        "Filtered Aircraft",
+        f"{filtered_aircraft_df['icao24'].nunique():,}",
+    )
+
+    if "movement_status" in filtered_aircraft_df.columns:
+        airborne_count = int(
+            (
+                filtered_aircraft_df["movement_status"] == "Airborne"
+            ).sum()
+        )
+    else:
+        airborne_count = 0
+
+    explorer_col2.metric(
+        "Airborne Observations",
+        f"{airborne_count:,}",
+    )
+
+    if "movement_status" in filtered_aircraft_df.columns:
+        ground_count = int(
+            (
+                filtered_aircraft_df["movement_status"] == "Ground"
+            ).sum()
+        )
+    else:
+        ground_count = 0
+
+    explorer_col3.metric(
+        "Ground Observations",
+        f"{ground_count:,}",
+    )
+
+    # --------------------------------------------------------
+    # Aircraft selection
+    # --------------------------------------------------------
+
+    aircraft_options = sorted(
+        filtered_aircraft_df["icao24"]
+        .dropna()
+        .astype(str)
+        .unique()
+        .tolist()
+    )
+
+    selected_aircraft = st.selectbox(
+        "Select an aircraft to inspect",
+        options=aircraft_options,
+        key="explorer_selected_aircraft",
+    )
+
+    selected_details = get_aircraft_details(
+        filtered_aircraft_df,
+        selected_aircraft,
+    )
+
+    if selected_details is not None:
+
+        st.subheader("Selected Aircraft Details")
+
+        detail_col1, detail_col2, detail_col3 = st.columns(3)
+
+        detail_col1.metric(
+            "ICAO24",
+            str(selected_details.get("icao24", "Unknown")),
+        )
+
+        detail_col2.metric(
+            "Callsign",
+            str(selected_details.get("callsign", "Unknown")),
+        )
+
+        detail_col3.metric(
+            "Movement Status",
+            str(selected_details.get("movement_status", "Unknown")),
+        )
+
+        detail_col4, detail_col5, detail_col6 = st.columns(3)
+
+        detail_col4.metric(
+            "Origin Country",
+            str(selected_details.get("origin_country", "Unknown")),
+        )
+
+        altitude = selected_details.get("altitude_ft")
+
+        detail_col5.metric(
+            "Altitude",
+            f"{altitude:,.0f} ft"
+            if pd.notna(altitude)
+            else "Unknown",
+        )
+
+        speed = selected_details.get("speed_knots")
+
+        detail_col6.metric(
+            "Speed",
+            f"{speed:,.1f} knots"
+            if pd.notna(speed)
+            else "Unknown",
+        )
+
+        # ----------------------------------------------------
+        # Historical aircraft observations
+        # ----------------------------------------------------
+
+        st.subheader("Selected Aircraft Historical Observations")
+
+        aircraft_timeline = get_aircraft_timeline(
+            history_df,
+            selected_aircraft,
+        )
+
+        if aircraft_timeline.empty:
+
+            st.info(
+                "No historical observations are available for this aircraft."
+            )
+
+        else:
+            timeline_columns = [
+                column
+                for column in [
+                    "snapshot_time",
+                    "callsign",
+                    "movement_status",
+                    "altitude_ft",
+                    "speed_knots",
+                    "origin_country",
+                ]
+                if column in aircraft_timeline.columns
+            ]
+
+            st.dataframe(
+                aircraft_timeline[timeline_columns],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            if (
+                "altitude_ft" in aircraft_timeline.columns
+                and aircraft_timeline["altitude_ft"].notna().any()
+            ):
+
+                selected_timeline_chart = px.line(
+                    aircraft_timeline,
+                    x="snapshot_time",
+                    y="altitude_ft",
+                    markers=True,
+                    title=f"Recorded Altitude History – {selected_aircraft}",
+                    labels={
+                        "snapshot_time": "Observation Time (UTC)",
+                        "altitude_ft": "Altitude (ft)",
+                    },
+                )
+
+                st.plotly_chart(
+                    selected_timeline_chart,
+                    use_container_width=True,
+                )
+
+    # --------------------------------------------------------
+    # Export filtered aircraft
+    # --------------------------------------------------------
+
+    st.download_button(
+        label="Download Filtered Aircraft Data",
+        data=filtered_aircraft_df.to_csv(
+            index=False
+        ).encode("utf-8"),
+        file_name="bristol_filtered_aircraft.csv",
+        mime="text/csv",
+    )
+
+
+st.divider()
 
 # ==========================================
 # Aircraft Details
@@ -1382,6 +1727,258 @@ else:
             data=weekday_patterns.to_csv(index=False).encode("utf-8"),
             file_name="bristol_weekday_activity_patterns.csv",
             mime="text/csv",
+        )
+
+
+
+
+# ============================================================
+# BRISTOL AIRPORT FLIGHT RECORDS
+# ============================================================
+
+st.header("Bristol Airport Flight Records")
+
+st.caption(
+    "Flight records retrieved from OpenSky's airport arrival and "
+    "departure endpoints. These records are separate from live "
+    "aircraft observations."
+)
+
+today_utc = dt.datetime.now(dt.timezone.utc).date()
+latest_available_date = today_utc - dt.timedelta(days=1)
+
+selected_flight_date = st.date_input(
+    "Select completed UTC date",
+    value=latest_available_date,
+    max_value=latest_available_date,
+    key="airport_flight_date",
+)
+
+st.caption(
+    "OpenSky processes flight records in a nightly batch. "
+    "Recent records may not yet be available."
+)
+
+if st.button(
+    "Fetch Bristol Airport Flight Records",
+    key="fetch_airport_flight_records",
+):
+    try:
+        with st.spinner(
+            "Retrieving Bristol Airport arrival and departure records..."
+        ):
+            client = OpenSkyFlightClient()
+
+            arrival_records = client.fetch_airport_flights(
+                airport=AIRPORT_ICAO,
+                selected_date=selected_flight_date,
+                movement_type="arrival",
+            )
+
+            departure_records = client.fetch_airport_flights(
+                airport=AIRPORT_ICAO,
+                selected_date=selected_flight_date,
+                movement_type="departure",
+            )
+
+            arrival_df = process_flight_records(
+                arrival_records,
+                AIRPORT_ICAO,
+                "arrival",
+            )
+
+            departure_df = process_flight_records(
+                departure_records,
+                AIRPORT_ICAO,
+                "departure",
+            )
+
+            new_flight_records = pd.concat(
+                [arrival_df, departure_df],
+                ignore_index=True,
+            )
+
+            if new_flight_records.empty:
+                st.info(
+                    "OpenSky returned no flight records for the selected "
+                    "date. This does not prove that no flights operated."
+                )
+            else:
+                save_airport_flight_records(new_flight_records)
+
+                st.success(
+                    f"Retrieved {len(arrival_df)} arrival records and "
+                    f"{len(departure_df)} departure records."
+                )
+
+    except Exception as error:
+        st.error(
+            f"Unable to retrieve flight records: {error}"
+        )
+
+
+# ------------------------------------------------------------
+# Load saved flight records
+# ------------------------------------------------------------
+
+flight_history_df = load_airport_flight_history()
+
+if flight_history_df.empty:
+
+    st.info(
+        "No airport flight records have been saved yet. "
+        "Select a completed date and fetch the records."
+    )
+
+else:
+    # --------------------------------------------------------
+    # Summary metrics
+    # --------------------------------------------------------
+
+    arrival_count = int(
+        (
+            flight_history_df["movement_type"] == "arrival"
+        ).sum()
+    )
+
+    departure_count = int(
+        (
+            flight_history_df["movement_type"] == "departure"
+        ).sum()
+    )
+
+    unique_flight_aircraft = flight_history_df["icao24"].nunique()
+
+    metric1, metric2, metric3 = st.columns(3)
+
+    metric1.metric(
+        "Recorded Arrivals",
+        f"{arrival_count:,}",
+    )
+
+    metric2.metric(
+        "Recorded Departures",
+        f"{departure_count:,}",
+    )
+
+    metric3.metric(
+        "Unique Aircraft",
+        f"{unique_flight_aircraft:,}",
+    )
+
+    # --------------------------------------------------------
+    # Arrival and departure comparison
+    # --------------------------------------------------------
+
+    st.subheader("Recorded Airport Movements")
+
+    movement_summary = (
+        flight_history_df.groupby("movement_type")
+        .size()
+        .reset_index(name="flight_record_count")
+    )
+
+    movement_chart = px.bar(
+        movement_summary,
+        x="movement_type",
+        y="flight_record_count",
+        color="movement_type",
+        title="Recorded Bristol Airport Arrivals and Departures",
+        labels={
+            "movement_type": "Movement Type",
+            "flight_record_count": "Flight Records",
+        },
+    )
+
+    st.plotly_chart(
+        movement_chart,
+        use_container_width=True,
+    )
+
+    # --------------------------------------------------------
+    # Flight record table
+    # --------------------------------------------------------
+
+    st.subheader("Airport Flight Record History")
+
+    display_columns = [
+        "icao24",
+        "callsign",
+        "movement_type",
+        "first_seen_utc",
+        "last_seen_utc",
+        "estimated_departure_airport",
+        "estimated_arrival_airport",
+        "estimated_elapsed_minutes",
+    ]
+
+    available_columns = [
+        column
+        for column in display_columns
+        if column in flight_history_df.columns
+    ]
+
+    st.dataframe(
+        flight_history_df[available_columns],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    # --------------------------------------------------------
+    # Filter by movement type
+    # --------------------------------------------------------
+
+    st.subheader("Filter Airport Flight Records")
+
+    selected_movement = st.selectbox(
+        "Movement type",
+        ["All", "arrival", "departure"],
+        key="airport_movement_filter",
+    )
+
+    filtered_flights = flight_history_df.copy()
+
+    if selected_movement != "All":
+        filtered_flights = filtered_flights[
+            filtered_flights["movement_type"] == selected_movement
+        ]
+
+    st.write(
+        f"Displaying {len(filtered_flights):,} flight records."
+    )
+
+    st.dataframe(
+        filtered_flights[available_columns],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    # --------------------------------------------------------
+    # Download
+    # --------------------------------------------------------
+
+    st.download_button(
+        label="Download Airport Flight Records",
+        data=filtered_flights.to_csv(index=False).encode("utf-8"),
+        file_name="bristol_airport_flight_records.csv",
+        mime="text/csv",
+    )
+
+    with st.expander("Flight Records – Data Interpretation"):
+        st.markdown(
+            """
+            - Arrival records are returned by the OpenSky airport-arrival
+              endpoint using Bristol Airport's ICAO code.
+            - Departure records are returned by the airport-departure endpoint.
+            - First-seen and last-seen timestamps are OpenSky estimated
+              flight timestamps, not independently verified runway times.
+            - Estimated elapsed minutes are calculated from these timestamps.
+            - Airport candidate counts provide context about the estimated
+              airport identification.
+            - Missing records do not prove that no flight operated.
+            - This dashboard is an academic monitoring prototype, not an
+              operational airport or air traffic control system.
+            """
         )
 
 
